@@ -21,13 +21,22 @@
  * the network's to refuse (network.capnp), the content and the size the
  * proxy's. What passes goes out through the network of the binding NET, or
  * NET10 when ALLOW_INTERNAL_10_NET is 1 (as for the Java proxy: 10.0.0.0/8
- * too); without that binding it gets a 500 and reaches nothing.
+ * too); without that binding it gets a 500 and reaches nothing. Only the
+ * proxy's egress has NET10 and ALLOW_INTERNAL_10_NET (config.capnp): the
+ * fetch= files of /embed2.js always go out through NET, public addresses
+ * only, as its script is readable by any page that includes it.
  *
- * The files of the server's own site (SITE_URL and the paths under it, with
- * the binding SITE: embed2's stencils and shapes) come from SITE, the
- * webapp's static files, never over the network, which refuses a site on an
- * internal address (and the Java EmbedServlet2 read them from its own
- * webapp). Only those of embed2's egress: the proxy's has no SITE.
+ * Every request that goes out says User-Agent draw.io, as the proxy's own
+ * requests and those of the Java EmbedServlet2 did: the proxy refuses such
+ * a request (its loop guard), so fetch= of /embed2.js reads nothing through
+ * the server's own /proxy (at an address of the server that the network
+ * lets through: NAT, a load balancer), and so nothing of 10.x that way.
+ *
+ * The files of the server's own site (SITE_URL or FILES_URL and the paths
+ * under it, with the binding SITE: embed2's stencils and shapes) come from
+ * SITE, the webapp's static files, never over the network, which refuses a
+ * site on an internal address (and the Java EmbedServlet2 read them from
+ * its own webapp). Only those of embed2's egress: the proxy's has no SITE.
  *
  * This file does not follow redirects itself: it hands each redirect back,
  * so that the next request comes through here and is checked as well (a
@@ -41,7 +50,7 @@
  *
  * Bindings (env):
  * - NET (required) and NET10: the networks (config.capnp, network.capnp)
- * - ALLOW_INTERNAL_10_NET: 1 for NET10
+ * - ALLOW_INTERNAL_10_NET: 1 for NET10 (the proxy's egress only)
  * - DRAWIO_PROXY_ALLOWED_PORTS: more ports to allow, as for the Java proxy:
  *   numbers from 1 to 65535 separated by commas (spaces are ignored; other
  *   entries are left out). Without it only the default ports.
@@ -49,6 +58,9 @@
  *   site (DRAWIO_BASE_URL in the image; an http or https URL without user,
  *   password, query and fragment, as embed2's SITE_URL; otherwise no
  *   request counts as the site's)
+ * - FILES_URL: another URL of those files, as SITE_URL (embed2's FILES_URL:
+ *   a name that no resolver answers, so that embed2 reads them also without
+ *   DRAWIO_BASE_URL)
  */
 
 const REFUSED_SUFFIXES = ['.internal', '.local', '.arpa'];
@@ -74,18 +86,44 @@ export default {
 			return new Response('NO NETWORK', {status: 500, headers: {'Cache-Control': 'no-store'}});
 		}
 
-		return network.fetch(request, {redirect: 'manual'});
+		let headers = new Headers(request.headers);
+		headers.set('User-Agent', 'draw.io');
+
+		return network.fetch(new Request(request, {headers: headers}), {redirect: 'manual'});
 	}
 };
 
 /**
- * The path and query under SITE_URL of a URL of the site (with the binding
- * SITE), else null: the same origin, no user or password and a path below
- * that of SITE_URL.
+ * The path and query under SITE_URL or FILES_URL of a URL of the site (with
+ * the binding SITE), else null: the same origin, no user or password and a
+ * path below that of SITE_URL or FILES_URL.
  */
 export function sitePath(url, env)
 {
-	if (env == null || env.SITE == null || typeof env.SITE_URL !== 'string')
+	if (env == null || env.SITE == null)
+	{
+		return null;
+	}
+
+	for (const siteUrl of [env.SITE_URL, env.FILES_URL])
+	{
+		const path = pathUnder(url, siteUrl);
+
+		if (path != null)
+		{
+			return path;
+		}
+	}
+
+	return null;
+}
+
+/**
+ * The path and query of url under siteUrl (as SITE_URL), else null
+ */
+function pathUnder(url, siteUrl)
+{
+	if (typeof siteUrl !== 'string')
 	{
 		return null;
 	}
@@ -94,7 +132,7 @@ export function sitePath(url, env)
 
 	try
 	{
-		site = new URL(env.SITE_URL);
+		site = new URL(siteUrl);
 		parsed = new URL(url);
 	}
 	catch (e)
